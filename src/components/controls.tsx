@@ -46,30 +46,65 @@ export function SliderRow({
   liveMs?: number
 }) {
   // ドラッグ中はローカル値を即時表示しつつ、liveMs デバウンスで onChange を発火して
-  // プレビューを追従させる。離した時（pointerup / keyup / blur）の確定は従来どおり
+  // プレビューを追従させる。外部から value が変更された場合（おまかせ自動調整・プリセット・
+  // リセット等）は待機中タイマーと draft を破棄し、古いスライダー値の上書き競合を防ぐ。
   const [draft, setDraft] = useState<number | null>(null)
+  const draftRef = useRef<number | null>(null)
   const timer = useRef<number | null>(null)
+  const prevValue = useRef(value)
+  const pendingEmitted = useRef<number | null>(null)
   const shown = draft ?? value
+
   useEffect(
     () => () => {
       if (timer.current !== null) clearTimeout(timer.current)
     },
     [],
   )
+
+  useEffect(() => {
+    if (value === prevValue.current) return
+    prevValue.current = value
+    if (pendingEmitted.current === value) {
+      pendingEmitted.current = null
+      if (draftRef.current === value) {
+        draftRef.current = null
+        setDraft(null)
+      }
+      return
+    }
+    pendingEmitted.current = null
+    if (timer.current !== null) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+    if (draftRef.current !== null) {
+      draftRef.current = null
+      setDraft(null)
+    }
+  }, [value])
+
   const commit = () => {
     if (timer.current !== null) {
       clearTimeout(timer.current)
       timer.current = null
     }
-    if (draft !== null && draft !== value) onChange(draft)
+    const currentDraft = draftRef.current
+    draftRef.current = null
     setDraft(null)
+    if (currentDraft !== null && currentDraft !== value) {
+      pendingEmitted.current = currentDraft
+      onChange(currentDraft)
+    }
   }
   const handleInput = (v: number) => {
+    draftRef.current = v
     setDraft(v)
     if (liveMs > 0) {
       if (timer.current !== null) clearTimeout(timer.current)
       timer.current = window.setTimeout(() => {
         timer.current = null
+        pendingEmitted.current = v
         onChange(v)
       }, liveMs)
     }
