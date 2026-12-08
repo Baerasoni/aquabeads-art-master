@@ -39,7 +39,7 @@ export function AutoAdjustButton({ disabled, running, note, onRun, onCancel, chi
             </button>
           </div>
         ) : (
-          <p className="field-hint" style={{ margin: 0 }}>
+          <p className="field-hint" style={{ margin: 0 }} aria-live="polite">
             {note || '画像に合わせて色数・明るさ・輪郭などを自動で探索します'}
           </p>
         )}

@@ -307,7 +307,7 @@ export default function App() {
     setAutoRun({ done: 0, total: 1, best: 0 })
 
     let mask: Float32Array | null = null
-    if (params.background === 'auto' && c.maskPromise) {
+    if (params.background === 'auto' && c.maskSeq === source.seq && c.maskPromise) {
       try {
         mask = await c.maskPromise
       } catch {
@@ -317,16 +317,25 @@ export default function App() {
     if (!isCurrent()) return
 
     // 探索は 320px 縮小で行う（確定後のフル解像度適用は通常パイプラインが行う）
-    const searchBase = resizeImage(c.base, 320)
-    const searchMask = mask
-      ? resizeMask(mask, c.base.width, c.base.height, searchBase.width, searchBase.height)
-      : null
-    const request: AutoAdjustRequest = {
-      base: searchBase,
-      mask: searchMask,
-      seed: params,
-      spec,
-      palette: ownedPalette,
+    let request: AutoAdjustRequest
+    try {
+      const searchBase = resizeImage(c.base, 320)
+      const searchMask = mask
+        ? resizeMask(mask, c.base.width, c.base.height, searchBase.width, searchBase.height)
+        : null
+      request = {
+        base: searchBase,
+        mask: searchMask,
+        seed: params,
+        spec,
+        palette: ownedPalette,
+      }
+    } catch {
+      if (!isCurrent()) return
+      autoSession.current = null
+      setAutoRun(null)
+      setAutoNote('自動調整に失敗しました。もう一度お試しください。')
+      return
     }
     const finish = (r: AutoAdjustResult) => {
       if (!isCurrent()) return
@@ -378,6 +387,10 @@ export default function App() {
         }
       }
       worker.onerror = () => {
+        if (!isCurrent() || session.worker !== worker) return
+        void runOnMainThread()
+      }
+      worker.onmessageerror = () => {
         if (!isCurrent() || session.worker !== worker) return
         void runOnMainThread()
       }

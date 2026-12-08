@@ -14,7 +14,7 @@ import { autoAdjust, type AutoAdjustResult } from './lib/autoAdjust'
 import { DEFAULT_PIPELINE_PARAMS, runPipeline } from './lib/pipeline'
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from './lib/settings'
 import { segmentSubject } from './segmentation'
-import type { AutoAdjustMessage } from './worker/autoAdjustTypes'
+import type { AutoAdjustMessage, AutoAdjustRequest } from './worker/autoAdjustTypes'
 
 // Keep React's real state/effect lifecycle; expose the App's input handlers without
 // coupling these concurrency tests to the controls' markup or image decoding.
@@ -43,6 +43,7 @@ class FakeWorker {
   static instances: FakeWorker[] = []
   onmessage: ((event: MessageEvent<AutoAdjustMessage>) => void) | null = null
   onerror: (() => void) | null = null
+  onmessageerror: (() => void) | null = null
   terminate = vi.fn()
   postMessage = vi.fn()
 
@@ -338,9 +339,114 @@ describe('auto-adjust run lifecycle', () => {
     await act(async () => {
       worker.emit(progress)
       worker.onerror?.()
+      worker.onmessageerror?.()
       worker.emit({ type: 'done', result: finished })
     })
     expect(autoAdjust).not.toHaveBeenCalled()
     expect(loadSettings()).toEqual(settings)
+  })
+
+  it('falls back when worker emits messageerror', async () => {
+    await mount()
+    const worker = await start()
+    await act(async () => { worker.onmessageerror?.() })
+    expect(autoAdjust).toHaveBeenCalledTimes(1)
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+    expect(illustProps().options.colors).toBe(16)
+    expect(autoProps().running).toBeNull()
+  })
+
+  it('passes manual settings as seed and preserves background and autoZoom on apply', async () => {
+    await mount('auto')
+    await act(async () => {
+      gridProps().onAdjust({ brightness: 120, contrast: 90, saturation: 110 })
+      gridProps().onSpec({ ...gridProps().spec, cols: 18 })
+    })
+    await flushPipeline()
+    const worker = await start()
+    const [request] = worker.postMessage.mock.calls[0] as [AutoAdjustRequest]
+    expect(request.seed.adjust).toEqual({ brightness: 120, contrast: 90, saturation: 110 })
+    expect(request.seed.background).toBe('auto')
+    expect(request.spec.cols).toBe(18)
+    await act(async () => {
+      worker.emit({
+        type: 'done',
+        result: {
+          ...finished,
+          params: {
+            ...finished.params,
+            background: 'none',
+            autoZoom: false,
+            colors: 14,
+            adjust: { brightness: 105, contrast: 115, saturation: 100 },
+          },
+        },
+      })
+    })
+    expect(illustProps().options.background).toBe('auto')
+    expect(illustProps().options.autoZoom).toBe(true)
+    expect(illustProps().options.colors).toBe(14)
+    expect(gridProps().adjust).toEqual({ brightness: 105, contrast: 115, saturation: 100 })
+    expect(gridProps().spec.cols).toBe(18)
+  })
+
+  it('clears the score note and keeps other auto-adjusted values on manual edit after completion', async () => {
+    await mount()
+    const worker = await start()
+    await act(async () => { worker.emit({ type: 'done', result: finished }) })
+    expect(autoProps().note).toBe('スコア 40 → 70')
+    expect(illustProps().options.colors).toBe(16)
+    await act(async () => {
+      gridProps().onAdjust({ ...gridProps().adjust, brightness: 130 })
+    })
+    expect(autoProps().note).toBe('')
+    expect(illustProps().options.colors).toBe(16)
+    expect(gridProps().adjust.brightness).toBe(130)
+    expect(loadSettings()?.illust.colors).toBe(16)
+    expect(loadSettings()?.adjust.brightness).toBe(130)
+  })
+
+  it('stops and ignores a main-thread fallback when manual settings change', async () => {
+    const result = deferred<AutoAdjustResult>()
+    vi.mocked(autoAdjust).mockReturnValue(result.promise)
+    await mount()
+    const worker = await start()
+    await act(async () => { worker.onerror?.() })
+    const hooks = vi.mocked(autoAdjust).mock.calls[0][5]!
+    await act(async () => {
+      gridProps().onAdjust({ ...gridProps().adjust, brightness: 145 })
+    })
+    expect(hooks.shouldStop?.()).toBe(true)
+    await act(async () => {
+      void hooks.onProgress?.({ done: 9, totalEstimate: 10, bestScore: 80 })
+      result.resolve(finished)
+    })
+    expect(autoProps().running).toBeNull()
+    expect(autoProps().note).toBe('')
+    expect(gridProps().adjust.brightness).toBe(145)
+    expect(illustProps().options.colors).toBe(8)
+  })
+
+  it('continues with mask: null when segmentation fails during auto-adjust', async () => {
+    const mask = deferred<Float32Array>()
+    vi.mocked(segmentSubject).mockReturnValue(mask.promise)
+    await mount('auto')
+    await start()
+    await act(async () => { mask.reject(new Error('ort failed')) })
+    expect(FakeWorker.instances).toHaveLength(1)
+    const [request] = FakeWorker.instances[0].postMessage.mock.calls[0] as [AutoAdjustRequest]
+    expect(request.mask).toBeNull()
+    await act(async () => { FakeWorker.instances[0].emit({ type: 'done', result: finished }) })
+    expect(illustProps().options.colors).toBe(16)
+    expect(autoProps().running).toBeNull()
+  })
+
+  it('does not start when ownedPalette is empty', async () => {
+    await mount()
+    await act(async () => { paletteProps().onChange(new Set()) })
+    await act(async () => { autoProps().onRun() })
+    expect(FakeWorker.instances).toHaveLength(0)
+    expect(autoProps().running).toBeNull()
+    expect(autoAdjust).not.toHaveBeenCalled()
   })
 })
